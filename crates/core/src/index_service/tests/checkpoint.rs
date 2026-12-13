@@ -214,3 +214,52 @@ fn checkpoint_policy_cuts_daily_writes() {
     assert!(!policy.due(0, true, Some(policy.max_age)));
     assert!(policy.due(0, true, Some(policy.position_age)));
 }
+
+/// Existing indexes and checkpoints remain readable, while updates stay in memory when cache
+/// writes are disabled.
+#[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn read_only_persistence_loads_but_does_not_write_checkpoints() {
+    let (dir, cache, _tmp) = temp_cache("read-only-checkpoint");
+    let root = Path::new(r"C:\a");
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        root,
+        vec![Entry::new("old-report.txt", EntryKind::File, 1, None, 0)],
+    );
+    let journal = FakeJournal::new(5);
+    {
+        let svc = IndexService::start(
+            Arc::clone(&fs) as Arc<dyn Fs>,
+            journal_opts(&cache, &journal),
+            || {},
+        );
+        wait("initial build", || ready(&svc) && svc.status().live);
+        fs.add_file(root, "saved-report.txt", 1);
+        journal.push(root.join("saved-report.txt"), false);
+        wait("change followed", || found(&svc, "saved-report").len() == 1);
+        svc.save_changes();
+        wait("checkpoint saved", || svc.checkpoint_is_current());
+    }
+    let index_before = std::fs::read(&cache).unwrap();
+    let checkpoint = dir.join("index.checkpoint");
+    let checkpoint_before = std::fs::read(&checkpoint).unwrap();
+
+    journal.forget_all();
+    let mut options = journal_opts(&cache, &journal);
+    options.cache_writes_enabled = Arc::new(AtomicBool::new(false));
+    let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, options, || {});
+    wait("read-only service resumed", || ready(&svc) && svc.status().live);
+    assert_eq!(found(&svc, "saved-report"), [r"C:\a\saved-report.txt"]);
+
+    fs.add_file(root, "memory-only-report.txt", 1);
+    journal.push(root.join("memory-only-report.txt"), false);
+    wait("memory-only change followed", || {
+        found(&svc, "memory-only-report").len() == 1
+    });
+    svc.save_changes();
+    assert_eq!(svc.checkpoint_writes().0, 0, "no checkpoint written this run");
+    assert_eq!(std::fs::read(&cache).unwrap(), index_before);
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_before);
+    drop(svc);
+}

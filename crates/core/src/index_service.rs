@@ -188,8 +188,15 @@ pub type ThreadInit = Arc<dyn Fn() + Send + Sync>;
 pub struct IndexOptions {
     /// Roots to index (e.g. `C:\`, `D:\`).
     pub roots: Vec<PathBuf>,
-    /// Where to save the index; `None` to not save.
+    /// Where to read the existing index and, when permitted, save it; `None` means memory only.
     pub cache: Option<PathBuf>,
+    /// Whether this generation may write or clean up cache files. Turning it off does not prevent
+    /// reads of existing indexes and checkpoints.
+    pub cache_writes_enabled: Arc<AtomicBool>,
+    /// Whether to load the existing index and checkpoint at startup.
+    pub reuse_cache: bool,
+    /// Force a full rebuild after loading the cache when replacing a persistence-policy generation.
+    pub force_rebuild: bool,
     /// Number of threads listing directories in parallel.
     pub threads: usize,
     /// Called at the start of every background thread (the app lowers I/O priority there).
@@ -272,6 +279,8 @@ pub enum Rebuild {
     LargeMoveIn(usize),
     /// Asked for ("Rebuild" in settings).
     Requested,
+    /// A persistence-policy change requires a full refresh of the in-memory index.
+    PersistenceChanged,
     /// Started again with a saved index of a location without a journal: catch up on changes
     /// made meanwhile (an incremental rewalk, see [`IndexOptions::incremental`]).
     Resumed,
@@ -291,6 +300,7 @@ impl std::fmt::Display for Rebuild {
             Self::TooManyChanges(n) => write!(f, "{n} changes at once"),
             Self::LargeMoveIn(n) => write!(f, "moved-in folder with over {n} items"),
             Self::Requested => f.write_str("requested"),
+            Self::PersistenceChanged => f.write_str("search persistence changed"),
             Self::Resumed => f.write_str("catching up on changes made while closed"),
         }
     }
@@ -525,37 +535,52 @@ impl IndexService {
                 let Some(shared) = weak.upgrade() else {
                     return;
                 };
-                shared.load_cache();
-                shared.load_checkpoint();
+                if shared.opts.reuse_cache {
+                    shared.load_cache();
+                    shared.load_checkpoint();
+                }
                 if shared.opts.passive {
                     shared.building.store(false, Ordering::Release);
                     (shared.on_change)();
                     return;
                 }
-                let resume = shared.choose_sources();
-                shared.watch_roots(&weak);
-                match resume {
-                    // Journal available and the saved position still connects: replay changes from
-                    // while we were closed, no rewalk.
-                    Start::Resume(cursors) if !(shared.has_unjournaled() && shared.is_stale()) => {
-                        shared.follow_all(&cursors);
-                        shared.building.store(false, Ordering::Release);
-                        (shared.on_change)();
-                    }
-                    Start::Resume(_) => shared.build(Rebuild::Stale),
-                    Start::Build(reason) => shared.build(reason),
-                    Start::NoJournal if shared.is_stale() => shared.build(shared.stale_reason()),
-                    // Cheap to rewalk (only changed folders): catch up on what changed while Arke
-                    // was closed, so the index is current again.
-                    Start::NoJournal
-                        if shared.opts.incremental && shared.index.read().is_some() =>
-                    {
-                        shared.build(Rebuild::Resumed);
-                    }
-                    Start::NoJournal => {
-                        // Saved index is fresh enough: no rewalk.
-                        shared.building.store(false, Ordering::Release);
-                        (shared.on_change)();
+                if shared.opts.force_rebuild {
+                    // The old cache is still loaded and mapped as the write base, but its contents
+                    // may miss changes from the prior service generation. Initialize journal
+                    // tracking before the full walk so changes during it are replayed afterward.
+                    let _ = shared.choose_sources();
+                    shared.watch_roots(&weak);
+                    shared.build(Rebuild::PersistenceChanged);
+                } else {
+                    let resume = shared.choose_sources();
+                    shared.watch_roots(&weak);
+                    match resume {
+                        // Journal available and the saved position still connects: replay changes from
+                        // while we were closed, no rewalk.
+                        Start::Resume(cursors)
+                            if !(shared.has_unjournaled() && shared.is_stale()) =>
+                        {
+                            shared.follow_all(&cursors);
+                            shared.building.store(false, Ordering::Release);
+                            (shared.on_change)();
+                        }
+                        Start::Resume(_) => shared.build(Rebuild::Stale),
+                        Start::Build(reason) => shared.build(reason),
+                        Start::NoJournal if shared.is_stale() => {
+                            shared.build(shared.stale_reason())
+                        }
+                        // Cheap to rewalk (only changed folders): catch up on what changed while
+                        // Arke was closed, so the index is current again.
+                        Start::NoJournal
+                            if shared.opts.incremental && shared.index.read().is_some() =>
+                        {
+                            shared.build(Rebuild::Resumed);
+                        }
+                        Start::NoJournal => {
+                            // Saved index is fresh enough: no rewalk.
+                            shared.building.store(false, Ordering::Release);
+                            (shared.on_change)();
+                        }
                     }
                 }
                 drop(shared);

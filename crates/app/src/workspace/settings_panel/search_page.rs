@@ -52,6 +52,17 @@ pub(super) fn search_default(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> An
     )
 }
 
+pub(super) fn index_on_disk(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::Drive,
+        t!("settings.search_index_on_disk"),
+        Some(t!("settings.search_index_on_disk_desc")),
+        switch("search-index-on-disk", p.s.search_index_on_disk, |st| {
+            st.search_index_on_disk = !st.search_index_on_disk;
+        }),
+    )
+}
+
 pub(super) fn skip_build(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     card(
         Icon::Subfolders,

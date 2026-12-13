@@ -1110,6 +1110,14 @@ pub(super) static ROWS: &[Row] = &[
     .words(&["node_modules", "target"])
     .holds(on_off!(search_skip_build_dirs)),
     Row::new(
+        (P::Search, G::Index, 15),
+        "search-index-on-disk",
+        "settings.search_index_on_disk",
+        search_page::index_on_disk,
+    )
+    .words(&["cache", "persistence", "ram"])
+    .holds(on_off!(search_index_on_disk)),
+    Row::new(
         (P::Search, G::Index, 20),
         "search-service",
         "settings.service",

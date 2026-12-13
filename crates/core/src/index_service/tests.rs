@@ -27,6 +27,9 @@ fn opts(cache: Option<PathBuf>) -> IndexOptions {
     IndexOptions {
         roots: vec![PathBuf::from(r"C:\")],
         cache,
+        cache_writes_enabled: Arc::new(AtomicBool::new(true)),
+        reuse_cache: true,
+        force_rebuild: false,
         threads: 2,
         thread_init: Arc::new(|| {}),
         refresh_after: Duration::ZERO,
