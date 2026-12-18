@@ -148,6 +148,20 @@ fn chinese_and_english_find_the_same_setting(cx: &mut TestAppContext) {
     rust_i18n::set_locale("en");
 }
 
+/// Someone whose pictures don't show on a NAS (#1387, #1317) looks for the setting by what they
+/// have: a NAS, a share, a mapped network drive.
+#[gpui::test]
+fn the_network_thumbnails_setting_is_found_by_nas_and_network_drive(cx: &mut TestAppContext) {
+    let (_ws, cx) = settings_window(cx);
+    let want = (2, t!("settings.network_thumbnails").into_owned());
+    for query in ["nas", "network drive", "smb", "share"] {
+        let found = search(cx, query);
+        assert!(found.contains(&want), "{query:?} finds it: {found:?}");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
 /// The categories are the eleven pages, in their order.
 #[gpui::test]
 fn the_pages_are_listed_in_order(cx: &mut TestAppContext) {
@@ -269,6 +283,9 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
                 "settings.sidebar_peek",
                 "settings.sidebar_follow",
                 "settings.recycle_pinned",
+                "home.title",
+                "home.drives",
+                "home.recent",
             ],
         ),
         (
@@ -288,8 +305,8 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
             &[
                 "settings.global_search",
                 "settings.search_default",
-                "settings.skip_build_dirs",
                 "settings.search_index_on_disk",
+                "settings.skip_build_dirs",
                 "settings.service",
                 "settings.search_network_auto",
                 "settings.search_history",

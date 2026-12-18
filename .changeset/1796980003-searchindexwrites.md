@@ -2,10 +2,10 @@
 default: minor
 ---
 
-Choose whether Arke saves search indexes to disk. Existing indexes can still be read; disabling saves keeps index updates and checkpoints in memory.
+Turn off disk writes for indexes and caches in Settings › Search. Folder sizes still update in memory. Automatic update downloads pause while this option is off.
 
 <!-- zh-TW -->
-可選擇是否將搜尋索引儲存到磁碟。關閉後仍可讀取現有索引，索引更新與檢查點只保留在記憶體中。
+可在「設定」的「搜尋」頁面關閉索引和快取寫入。資料夾大小仍會在記憶體中更新，並暫停自動下載更新。
 
 <!-- zh-CN -->
-可选择是否将搜索索引保存到磁盘。关闭后仍可读取现有索引，索引更新和检查点只保留在内存中。
+可在“设置”的“搜索”页面关闭索引和缓存写入。文件夹大小仍会在内存中更新，并暂停自动下载更新。

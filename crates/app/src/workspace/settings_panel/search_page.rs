@@ -13,8 +13,8 @@ use rust_i18n::t;
 
 use super::exclude_box::exclude;
 use super::rows::{
-    card, card_min_h, choice, needs, row, row_desc, row_icon, row_text, set, sub_row_with, switch,
-    text_button,
+    card, card_min_h, choice, needs, row, row_control, row_desc, row_icon, row_text, set,
+    sub_row_with, switch, text_button, two_controls,
 };
 use super::{Page, SettingsPanel};
 use crate::assets::Icon;
@@ -342,6 +342,29 @@ pub(super) fn history(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyEleme
     search_history_card(p.s, cx)
 }
 
+/// "Remember folders": the path bar's list, the palette and the jump list (#977). A line of the
+/// history card, so each kind of history has its switch where the first one is.
+pub(super) fn remember_folders(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    sub_row_with(
+        t!("settings.remember_folders"),
+        Some(t!("settings.remember_folders_desc")),
+        switch("remember-folders", p.s.remember_folders, |st| {
+            st.remember_folders = !st.remember_folders;
+        }),
+    )
+}
+
+/// "Remember commands": the ones the palette lists first (#977).
+pub(super) fn remember_commands(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    sub_row_with(
+        t!("settings.remember_commands"),
+        Some(t!("settings.remember_commands_desc")),
+        switch("remember-commands", p.s.remember_commands, |st| {
+            st.remember_commands = !st.remember_commands;
+        }),
+    )
+}
+
 /// Rows of one group drawn as one, with the group's hairlines between them.
 fn lines(rows: Vec<AnyElement>) -> AnyElement {
     div()
@@ -381,15 +404,13 @@ fn search_history_card(s: &Settings, cx: &mut App) -> AnyElement {
         Icon::Sort,
         t!("settings.search_history"),
         Some(t!("settings.search_history_desc")),
-        div()
-            .flex()
-            .items_center()
-            .gap(theme::s_12())
-            .child(clear)
-            .child(switch("search-history", s.search_history, |st| {
+        two_controls(
+            clear,
+            theme::s_12(),
+            switch("search-history", s.search_history, |st| {
                 st.search_history = !st.search_history;
-            }))
-            .into_any_element(),
+            }),
+        ),
     )
 }
 
@@ -446,12 +467,7 @@ fn service_control(cx: &App) -> AnyElement {
             }
         },
     );
-    div()
-        .flex()
-        .gap(theme::s_8())
-        .child(update)
-        .child(toggle)
-        .into_any_element()
+    two_controls(update, theme::s_8(), toggle)
 }
 
 /// The service row's description: what it does, that it's from another version of Arke, or (on
@@ -705,7 +721,7 @@ fn network_row(
             row_text(title, state.map(|text| row_desc(Cow::Owned(text))))
                 .when(dimmed, |d| d.text_color(theme::text_muted())),
         )
-        .child(div().flex_none().child(button))
+        .child(row_control(button))
         .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
         .into_any_element()
 }

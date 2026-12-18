@@ -11,7 +11,7 @@ use rust_i18n::t;
 use super::rows::{card, choice, needs, sub_row, sub_row_with, switch};
 use super::{Page, SettingsPanel};
 use crate::assets::Icon;
-use crate::settings::StartLocation;
+use crate::settings::{Settings, StartLocation};
 
 /// The locale keys of the start at login row and the application menu row: each system's own
 /// words ("Windows sign-in" and "Start menu" are not what Linux calls them).
@@ -79,14 +79,26 @@ pub(super) fn keep_running(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Any
     )
 }
 
-/// Where a new window opens.
-pub(super) fn start_options() -> [(StartLocation, Cow<'static, str>); 4] {
-    [
-        (StartLocation::HomePage, t!("home.title")),
+/// Where a new window opens. Home is left out while it is off (`home`): the user folder opens
+/// instead ([`start_shown`]).
+pub(super) fn start_options(home: bool) -> Vec<(StartLocation, Cow<'static, str>)> {
+    let mut options = vec![
         (StartLocation::Home, t!("settings.start_home")),
         (StartLocation::LastFolder, t!("settings.start_last")),
         (StartLocation::LastSession, t!("settings.start_session")),
-    ]
+    ];
+    if home {
+        options.insert(0, (StartLocation::HomePage, t!("home.title")));
+    }
+    options
+}
+
+/// The one of [`start_options`] in use. What was chosen stays stored, for when Home is back on.
+pub(super) fn start_shown(s: &Settings) -> StartLocation {
+    match s.start_location {
+        StartLocation::HomePage if !s.home_on() => StartLocation::Home,
+        start => start,
+    }
 }
 
 pub(super) fn start_location(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
@@ -96,8 +108,8 @@ pub(super) fn start_location(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> An
         None,
         choice(
             "start",
-            &start_options(),
-            p.s.start_location,
+            &start_options(p.s.home_on()),
+            start_shown(p.s),
             |st, v| st.start_location = v,
             p.ui,
         ),
@@ -131,7 +143,32 @@ pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElem
             }
         }),
     );
-    unless_portable(admin_line(row, on, cx))
+    unless_portable(icon_line(
+        admin_line(row, on, cx),
+        on && p.panel.direct_launch,
+    ))
+}
+
+/// `row` with the line about the taskbar's File Explorer icon under it, where Windows sends that
+/// icon straight to File Explorer so the setting can't take it over (#1281). Text only: Windows
+/// lets a program pin itself to the taskbar only by the user's own hand.
+fn icon_line(row: AnyElement, shown: bool) -> AnyElement {
+    if !shown {
+        return row;
+    }
+    div()
+        .flex()
+        .flex_col()
+        .child(row)
+        .child(
+            div()
+                .debug_selector(|| "takeover-icon-note".to_owned())
+                .child(sub_row(
+                    t!("settings.takeover_icon"),
+                    div().into_any_element(),
+                )),
+        )
+        .into_any_element()
 }
 
 /// `row` with the line about programs running as administrator under it, while it applies.

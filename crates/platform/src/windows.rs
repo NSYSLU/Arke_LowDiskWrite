@@ -5,18 +5,22 @@
 pub mod app_id;
 pub(crate) mod bin_evict;
 pub(crate) mod bin_usage;
+pub mod bitlocker;
 pub mod cloud;
 pub mod devnotify;
+pub mod diagnostics;
 pub mod dll;
 pub mod dragimage;
 pub mod e_hook;
 pub mod eject;
 pub mod elevation;
+pub(crate) mod env_sync;
 pub mod external_pipe;
 pub mod fast_copy;
 pub(crate) mod fast_move;
 pub mod fast_recycle;
 pub mod fileops;
+pub mod folder_access;
 pub mod folder_visit;
 pub mod hotkey;
 pub mod http;
@@ -30,6 +34,7 @@ pub mod menu_parts;
 pub mod net;
 pub mod open_together;
 pub mod open_with;
+pub mod open_with_launcher;
 pub mod openinfolder;
 pub mod optical;
 pub mod packaged;
@@ -43,10 +48,14 @@ pub mod quick_access;
 pub mod recycle;
 pub mod redirection_guard;
 pub mod registry;
+pub mod share;
 pub mod shell_drop;
 pub mod shell_new;
 pub mod shell_notify;
+pub(crate) mod stuck_io;
+pub mod system_report;
 pub mod takeover;
+pub mod taskbar_progress;
 pub mod text;
 pub mod to_explorer;
 pub mod tray;
@@ -225,6 +234,44 @@ pub fn animations_enabled() -> bool {
         )
     };
     asked.is_err() || on.as_bool()
+}
+
+/// Whether Windows moves the pointer to a dialog's default button as it opens (Control Panel >
+/// Mouse > Pointer Options > "Automatically move pointer to the default button in a dialog box";
+/// `SPI_GETSNAPTODEFBUTTON`). Off if the query fails. Reads one system parameter, fine on the UI
+/// thread; ask it each time, the user can change it while Arke runs.
+pub fn snap_to_default_button() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETSNAPTODEFBUTTON, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut on = windows::core::BOOL::from(false);
+    // SAFETY: on is a correctly sized out param.
+    let asked = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSNAPTODEFBUTTON,
+            0,
+            Some((&raw mut on).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    asked.is_ok() && on.as_bool()
+}
+
+/// Puts the pointer at (`x`, `y`) on the screen, in physical pixels. A failure (a locked desktop)
+/// is ignored: the pointer just stays where it is.
+pub fn move_cursor_to(x: i32, y: i32) {
+    // SAFETY: no pointers; the call only moves the cursor.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y) };
+}
+
+/// Plays Windows' default sound ("Default Beep" in the sound scheme), as lists do for a key that
+/// matches nothing. Windows queues it and returns at once, so it is fine on the UI thread; a
+/// failure (no sound device) is silence, as everywhere else.
+pub fn beep() {
+    use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+    use windows::Win32::UI::WindowsAndMessaging::MB_OK;
+    // SAFETY: no pointers; the call only queues a sound.
+    let _ = unsafe { MessageBeep(MB_OK) };
 }
 
 /// The system double-click time (Settings > Bluetooth & devices > Mouse); 500 ms by default.
@@ -449,10 +496,8 @@ pub fn supports_mica() -> bool {
     status.is_ok() && info.dwMajorVersion >= 10 && info.dwBuildNumber >= 22000
 }
 
-/// UI language: `ARKE_LANG` wins, otherwise Windows' display language. Traditional Chinese locales
-/// (TW, HK, MO, Hant) map to zh-TW, other Chinese ones (CN, SG, Hans, plain zh) to zh-CN,
-/// Japanese, German, Spanish and Portuguese ones to ja, de, es and pt-BR, Russian, French and
-/// Korean ones to ru, fr and ko, everything else to English.
+/// UI language: `ARKE_LANG` wins, otherwise Windows' display language, as one of the languages of
+/// `arke_lang` (`locale::display_locale_for`), English for any other.
 pub fn ui_locale() -> String {
     if let Ok(lang) = std::env::var("ARKE_LANG") {
         return lang;
@@ -545,6 +590,23 @@ pub fn listed_drives() -> u32 {
     drives & !unsafe { SHRestricted(REST_NODRIVES) }
 }
 
+/// The drives to list ([`listed_drives`]), each root (`C:\`) with its `GetDriveTypeW` number: what
+/// Windows records about them, no disk access. `None` when Windows lists none (it can't say).
+pub fn drives_now() -> Option<Vec<(PathBuf, u32)>> {
+    let mask = listed_drives();
+    let drives: Vec<(PathBuf, u32)> = (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| {
+            let root = format!("{}:\\", char::from(b'A' + i));
+            let w = wide(&root);
+            // SAFETY: w is a NUL-terminated "X:\" wide string; reads the recorded drive type only.
+            let kind = unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) };
+            (PathBuf::from(root), kind)
+        })
+        .collect();
+    (!drives.is_empty()).then_some(drives)
+}
+
 /// Fixed drive roots (`C:\`). Only asks for the drive type, no disk access; fine on the UI thread.
 pub fn fixed_drive_roots() -> Vec<PathBuf> {
     let mask = listed_drives();
@@ -578,13 +640,11 @@ pub fn network_drive_roots() -> Vec<PathBuf> {
 /// Whether a path is on the network (`\\server\share\…` or a mapped drive). Uses the path and the
 /// drive type Windows records, no network access.
 pub fn is_network_path(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    if text.starts_with(r"\\") && !text.starts_with(r"\\?\") && !text.starts_with(r"\\.\") {
-        return true;
-    }
-    path.components().next().is_some_and(|first| {
-        let root = PathBuf::from(format!("{}\\", first.as_os_str().to_string_lossy()));
-        network_drive_roots().contains(&root)
+    arke_core::path::is_network_with(path, |letter| {
+        let root = format!("{letter}:\\");
+        let w = wide(&root);
+        // SAFETY: w is a NUL-terminated "X:\" wide string; reads the recorded drive type only.
+        (unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) }) == 4
     })
 }
 

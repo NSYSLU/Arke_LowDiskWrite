@@ -493,6 +493,10 @@ impl Disk {
 
     /// Opens the folder the first time it is called (the others wait for it).
     fn ready(&self) {
+        // Opening a pack can create a directory, lock file and remove obsolete segments.
+        if !crate::cache_writes_enabled() {
+            return;
+        }
         self.opened.get_or_init(|| {
             let pack = self.open();
             *self.pack.write() = pack;
@@ -667,11 +671,17 @@ impl Disk {
         reason = "the locked pack is read to the end of the block"
     )]
     fn write(&self, key: &ThumbKey, image: &[u8]) -> io::Result<bool> {
+        if !crate::cache_writes_enabled() {
+            return Ok(false);
+        }
         self.ready();
         let key_bytes = key.bytes();
         let record = record(&key_bytes, image).ok_or_else(|| io::Error::other("too big"))?;
         let (over, index) = {
             let mut guard = self.pack.write();
+            if !crate::cache_writes_enabled() {
+                return Ok(false);
+            }
             let pack = guard
                 .as_mut()
                 .ok_or_else(|| io::Error::other("cache folder not in use"))?;
@@ -744,6 +754,9 @@ impl Disk {
     /// Writes the index ([`Pack::index_bytes`]) through a temporary file. One left behind, or an
     /// index older than the files, only means more records read again at the next start.
     fn save_index(&self, bytes: &[u8]) {
+        if !crate::cache_writes_enabled() {
+            return;
+        }
         let _one = self.saving.lock();
         let path = self.dir.join(INDEX_NAME);
         let tmp = path.with_extension("index.tmp");
@@ -798,6 +811,10 @@ impl Disk {
     )]
     fn trim(&self) {
         self.ready();
+        if !crate::cache_writes_enabled() {
+            self.trimming.store(false, Ordering::Release);
+            return;
+        }
         self.remove_leftovers();
         let generation = self.generation.load(Ordering::Acquire);
         let target = self.cap.saturating_sub(self.segment_max);
@@ -856,7 +873,9 @@ impl Disk {
                 let Some(pack) = guard.as_mut() else {
                     break;
                 };
-                if self.generation.load(Ordering::Acquire) != generation {
+                if !crate::cache_writes_enabled()
+                    || self.generation.load(Ordering::Acquire) != generation
+                {
                     break;
                 }
                 for (hash, offset, bytes, used) in &kept {

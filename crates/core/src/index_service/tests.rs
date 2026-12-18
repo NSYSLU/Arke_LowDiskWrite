@@ -13,6 +13,7 @@ mod checkpoint;
 mod folders;
 mod hot;
 mod journal;
+mod left_out;
 mod search;
 
 fn wait(what: &str, ok: impl Fn() -> bool) {
@@ -26,6 +27,7 @@ fn wait(what: &str, ok: impl Fn() -> bool) {
 fn opts(cache: Option<PathBuf>) -> IndexOptions {
     IndexOptions {
         roots: vec![PathBuf::from(r"C:\")],
+        drives: Vec::new(),
         cache,
         cache_writes_enabled: Arc::new(AtomicBool::new(true)),
         reuse_cache: true,

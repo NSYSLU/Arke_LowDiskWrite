@@ -76,7 +76,7 @@ fn start_tab_drag(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 /// Starts dragging list row `row` of `view`.
-fn start_row_drag(cx: &mut VisualTestContext, view: &Entity<Explorer>, row: usize) {
+pub(super) fn start_row_drag(cx: &mut VisualTestContext, view: &Entity<Explorer>, row: usize) {
     let (bounds, height) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
     let at = point(
         bounds.left() + px(60.),
@@ -85,12 +85,16 @@ fn start_row_drag(cx: &mut VisualTestContext, view: &Entity<Explorer>, row: usiz
     start_drag_at(cx, at);
 }
 
-fn move_to(cx: &mut VisualTestContext, at: Point<gpui::Pixels>) {
+pub(super) fn move_to(cx: &mut VisualTestContext, at: Point<gpui::Pixels>) {
     cx.simulate_mouse_move(at, Some(MouseButton::Left), Modifiers::none());
     cx.run_until_parked();
 }
 
-fn release_at(cx: &mut VisualTestContext, at: Point<gpui::Pixels>, modifiers: Modifiers) {
+pub(super) fn release_at(
+    cx: &mut VisualTestContext,
+    at: Point<gpui::Pixels>,
+    modifiers: Modifiers,
+) {
     cx.simulate_mouse_move(at, Some(MouseButton::Left), modifiers);
     cx.run_until_parked();
     cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
@@ -862,7 +866,7 @@ fn folders_from_explorer_dropped_on_a_tile_edge_are_still_added(cx: &mut TestApp
 }
 
 /// Files let go on the Recycle Bin's row are recycled, with Shift deleted permanently after the
-/// usual confirm; folders at its edges join the favorites above it.
+/// usual confirm. A section of its own since 0.13 (#1026), it adds nothing to the favorites.
 #[gpui::test]
 fn files_dropped_on_the_recycle_bin_are_recycled(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -894,18 +898,6 @@ fn files_dropped_on_the_recycle_bin_are_recycled(cx: &mut TestAppContext) {
             recycle: true,
         }
     );
-
-    // The folder at its top edge: pinned above it, nothing deleted.
-    start_row_drag(cx, &view, 0);
-    let bin = cx.debug_bounds("recycle-drop").unwrap();
-    let top = point(bin.center().x, bin.top() + px(2.));
-    move_to(cx, top);
-    move_to(cx, top + point(px(1.), px(0.)));
-    assert!(cx.debug_bounds("pin-insertion-mark").is_some());
-    release_at(cx, top + point(px(1.), px(0.)), Modifiers::none());
-    let pinned = cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.pinned.clone());
-    assert_eq!(pinned, [in_f("one")]);
-    assert_eq!(shell.ops().len(), 1, "nothing else deleted");
 }
 
 /// Esc while a tab is dragged puts the tabs back in the order they had when it started.

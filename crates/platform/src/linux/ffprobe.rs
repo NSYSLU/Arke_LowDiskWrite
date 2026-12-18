@@ -102,13 +102,45 @@ fn parse(json: &[u8]) -> Option<MediaDetails> {
         },
         _ => number(&format["bit_rate"]),
     };
+    let frame_rate = video.map_or(0, |v| frames_per_1000_s(&v["avg_frame_rate"]));
     let details = MediaDetails::from_raw(
         width,
         height,
         (duration * 10_000_000.).round() as u64,
         bitrate,
+        frame_rate,
     );
+    // The size one sees, not the stored one.
+    let details = details.turned(video.map_or(0, rotation));
     (!details.is_empty()).then_some(details)
+}
+
+/// How far a video stream is turned when shown, in degrees: the display matrix `ffprobe` lists as
+/// side data (`"rotation": -90`, counter-clockwise), or the `rotate` tag older files and
+/// versions have (`"rotate": "90"`). Only whether it is a quarter turn matters here, so the sign
+/// is not.
+fn rotation(video: &Value) -> i64 {
+    let matrix = video["side_data_list"]
+        .as_array()
+        .and_then(|list| list.iter().find_map(|data| data["rotation"].as_f64()));
+    let degrees = matrix.or_else(|| video["tags"]["rotate"].as_str()?.trim().parse().ok());
+    // `as`: a rotation is a few hundred degrees at most; NaN and huge values become 0 or a bound
+    // that is no quarter turn either way.
+    degrees.map_or(0, |d| d.round() as i64)
+}
+
+/// A frame rate as `ffprobe` writes it (`"30000/1001"`, `"25/1"`), in frames per 1000 seconds as
+/// Windows gives it; 0 when unknown (`"0/0"`, missing).
+fn frames_per_1000_s(rate: &Value) -> u32 {
+    let Some((num, den)) = rate.as_str().and_then(|r| r.split_once('/')) else {
+        return 0;
+    };
+    match (num.trim().parse::<u64>(), den.trim().parse::<u64>()) {
+        (Ok(num), Ok(den)) if den > 0 => {
+            u32::try_from((num * 1000 + den / 2) / den).unwrap_or(u32::MAX)
+        }
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -119,6 +151,7 @@ mod tests {
     fn videos_give_their_frame_length_and_total_bitrate() {
         let json = br#"{"streams": [
             {"index": 0, "codec_type": "video", "width": 1920, "height": 1080,
+             "avg_frame_rate": "30000/1001",
              "duration": "12.5", "bit_rate": "4000000", "disposition": {"attached_pic": 0}},
             {"index": 1, "codec_type": "audio", "bit_rate": "128000",
              "disposition": {"attached_pic": 0}}],
@@ -127,6 +160,17 @@ mod tests {
         assert_eq!(details.resolution(), Some((1920, 1080)));
         assert_eq!(details.duration_ms, Some(12_512));
         assert_eq!(details.bitrate, Some(4_135_000));
+        assert_eq!(details.frame_rate, Some(29_970));
+    }
+
+    #[test]
+    fn frame_rates_read_as_windows_gives_them() {
+        let rate = |r: &str| frames_per_1000_s(&Value::from(r));
+        assert_eq!(rate("25/1"), 25_000);
+        assert_eq!(rate("24000/1001"), 23_976);
+        assert_eq!(rate("0/0"), 0);
+        assert_eq!(rate("N/A"), 0);
+        assert_eq!(frames_per_1000_s(&Value::Null), 0);
     }
 
     #[test]
@@ -140,6 +184,33 @@ mod tests {
         assert_eq!(details.resolution(), None);
         assert_eq!(details.duration_ms, Some(187_000));
         assert_eq!(details.bitrate, Some(320_000));
+    }
+
+    /// A video filmed upright is stored sideways with a rotation: it is as big as it looks once
+    /// turned, whether the rotation comes as a display matrix (newer `ffprobe`) or a `rotate` tag.
+    #[test]
+    fn upright_videos_give_the_size_one_sees() {
+        let stream = |extra: &str| {
+            format!(
+                r#"{{"streams": [{{"codec_type": "video", "width": 1920, "height": 1080,
+                {extra} "disposition": {{"attached_pic": 0}}}}], "format": {{"duration": "5.0"}}}}"#
+            )
+        };
+        let size = |json: String| parse(json.as_bytes()).unwrap().resolution();
+        let matrix = |degrees: i32| {
+            stream(&format!(
+                r#""side_data_list": [{{"side_data_type": "Display Matrix", "rotation": {degrees}}}],"#
+            ))
+        };
+        assert_eq!(size(matrix(-90)), Some((1080, 1920)));
+        assert_eq!(size(matrix(90)), Some((1080, 1920)));
+        assert_eq!(size(matrix(180)), Some((1920, 1080)));
+        assert_eq!(size(matrix(0)), Some((1920, 1080)));
+        assert_eq!(
+            size(stream(r#""tags": {"rotate": "270"},"#)),
+            Some((1080, 1920))
+        );
+        assert_eq!(size(stream("")), Some((1920, 1080)));
     }
 
     #[test]

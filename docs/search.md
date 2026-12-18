@@ -1,11 +1,10 @@
 # Search syntax
 
 Type in the search box (Ctrl+F). The panel below it picks the scope (this folder, subfolders or the
-whole computer) and the filters; Tab moves into it. This folder is filtered fuzzily, so `rprt` finds
-`report`. Subfolders and the whole computer list the names that contain the words as typed; names
-that only have their letters in order wait under "Similar results" until it is opened, and show right
-away when nothing matches as typed. Start with `'` (`'report`) for exact matches only. Filters can
-also be typed and combined:
+whole computer) and the filters; Tab moves into it. Each lists the names that contain the words as
+typed; names that only have their letters in order (`rprt` for `report`) wait under "Similar results"
+until it is opened, and show right away when nothing matches as typed. Start with `'` (`'report`) for
+exact matches only. Filters can also be typed and combined:
 
 | Filter | Example | Meaning |
 | --- | --- | --- |
@@ -17,16 +16,27 @@ also be typed and combined:
 | `folder\name` | `docs\report` | Name inside a folder whose name matches `docs` |
 | `content:` | `content:"due date"` | Text inside files, including PDF and Office documents (this folder and subfolders) |
 
+Wildcards work as in File Explorer, in every scope: `*` stands for any run of characters (or none)
+and `?` for exactly one, and the pattern covers the whole name, in any case. `report*` finds names
+that start with "report", `a*b` names that start with "a" and end with "b", `*.png` every PNG, and
+`*.*` everything (also names without a dot).
+
 With filters but no name (`ext:pdf dm:7d`), results are listed newest first. Date keywords also work
 in the interface language (今天, 本周, 本週…). On the whole computer, what you open often ranks higher;
 turn it off or clear it in Settings › Search.
 
-## Search index writes
+## Index and cache writes
 
-In Settings › Search, turn off **Save search indexes to disk** to stop Arke from writing search
-indexes, checkpoints, and full-walk markers. Existing index files and checkpoints remain on disk
-and may still be read, including cached results for offline network locations. New or refreshed
-index data stays in memory; Arke does not remove or replace existing index files while this option
-is off. A write already underway when you turn it off may finish. This setting affects only Arke's
-search-index files, not search history, other app data, or the optional system search service's own
-change journal.
+In Settings › Search, turn off **Save indexes and caches to disk**. This option is available
+even when whole-PC search is off. It is on by default and uses the existing
+`search_index_on_disk` setting.
+
+- Local and network searches can read existing indexes and checkpoints. New indexes, changes,
+  and folder sizes stay in memory. Folder size calculations use the live index when available
+  and otherwise walk folders without creating a separate index file.
+- Thumbnail and photo metadata caches, menu caches and remote previews stop writing to disk.
+  Arke offers updates for manual download instead of downloading them automatically.
+- Settings, history, diagnostic logs and explicit file operations still work. Opening a remote
+  file in another program may require a local copy. The system change journal is independent.
+
+Existing caches are left in place. A write already underway may finish.
