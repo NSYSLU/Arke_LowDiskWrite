@@ -319,9 +319,9 @@ impl Shared {
         if full {
             let now = crate::index::unix_secs(SystemTime::now());
             *self.last_full_walk.lock() = Some(now);
-            if let Some(cache) = &self.opts.cache {
+            let _ = self.with_cache_write(|cache| {
                 let _ = std::fs::write(walked_path(cache), now.to_string());
-            }
+            });
         }
         let (index, replaced) = self.save_and_map(index);
         self.save_left_out();
@@ -343,7 +343,9 @@ impl Shared {
         // Old file: can't be deleted while queries still use it; leave it (overwritten next save,
         // cleaned at startup).
         if let Some(old) = replaced {
-            let _ = std::fs::remove_file(old);
+            let _ = self.with_cache_write(|_| {
+                let _ = std::fs::remove_file(old);
+            });
         }
         self.follow_all(&cursors);
     }
@@ -371,7 +373,7 @@ impl Shared {
         let old = current.filter(|old| {
             self.opts.incremental
                 && walked_lately
-                && !matches!(reason, Rebuild::Requested)
+                && !matches!(reason, Rebuild::Requested | Rebuild::PersistenceChanged)
                 && old.roots() == self.opts.roots.as_slice()
                 && old.skipped_build_dirs() == rules.skip_build_dirs
                 && old.excluded_hash() == rules.fingerprint()
@@ -430,7 +432,9 @@ impl Shared {
         self.building.store(false, Ordering::Release);
         self.set_index(merged);
         if let Some(old) = replaced {
-            let _ = std::fs::remove_file(old);
+            let _ = self.with_cache_write(|_| {
+                let _ = std::fs::remove_file(old);
+            });
         }
         log::info!(
             "global search: folded {} changes into the index of {}, no rewalk ({} items, {} \

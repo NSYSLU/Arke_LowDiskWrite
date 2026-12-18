@@ -28,11 +28,11 @@ impl Shared {
     /// from the same old position (#1389). `now`: whenever anything changed since the last one,
     /// not when [`CHECKPOINTS`] says (quitting).
     pub(super) fn save_checkpoint(&self, now: bool) {
-        let Some(cache) = &self.opts.cache else {
-            return;
-        };
         // One at a time: the periodic one and the one at quit write the same files.
         let _saving = self.saving.lock();
+        let Some(cache) = self.cache_write_path() else {
+            return;
+        };
         let watched = !self.opts.passive && self.has_unjournaled();
         // Take positions before checking the queue: anything arriving later has a newer position
         // and is replayed on restart, never lost.
@@ -107,23 +107,30 @@ impl Shared {
         // Not flushed to disk (`fs::replace_file`): checkpoints are frequent, and one cut short by a
         // power loss fails its magic check on load and is rebuilt.
         let tmp = path.with_extension("checkpoint.tmp");
-        let written = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
+        let written = self.with_cache_write(|_| {
+            std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path))
+        });
         match written {
-            Ok(()) => {
+            Some(Ok(())) if self.cache_write_path().is_some() => {
                 *self.checkpointed.lock() = cursors;
                 *self.last_checkpoint.lock() = Some((Instant::now(), seq));
                 self.checkpoint_writes.fetch_add(1, Ordering::Relaxed);
                 self.checkpoint_bytes
                     .fetch_add(bytes.len() as u64, Ordering::Relaxed);
             }
-            Err(err) => log::warn!("failed to save index checkpoint {}: {err}", path.display()),
+            // A write may finish just as persistence is disabled; leave it in place.
+            Some(Ok(())) => {}
+            Some(Err(err)) if self.cache_write_path().is_some() => {
+                log::warn!("failed to save index checkpoint {}: {err}", path.display())
+            }
+            Some(Err(_)) | None => {}
         }
     }
 
     /// Loads the checkpoint (after the saved index): if it belongs to the same index, puts its
     /// changes back in the overlay and records the latest positions for `choose_sources`.
     pub(super) fn load_checkpoint(&self) {
-        let Some(cache) = &self.opts.cache else {
+        let Some(cache) = self.cache_read_path() else {
             return;
         };
         let Ok(bytes) = std::fs::read(checkpoint_path(cache)) else {

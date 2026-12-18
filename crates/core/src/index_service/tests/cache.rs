@@ -222,3 +222,84 @@ fn an_index_saved_in_the_previous_format_is_rebuilt() {
     drop(svc);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Read-only persistence still loads a usable index and never replaces or cleans cache files.
+#[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn read_only_persistence_uses_existing_cache_without_writing() {
+    use crate::index_service::cache::walked_path;
+
+    let (dir, cache, _tmp) = temp_cache("read-only");
+    let (older, newer) = older_and_newer();
+    let alternate = alt_path(&cache);
+    save(&cache, &older).unwrap();
+    save(&alternate, &newer).unwrap();
+    let original = [
+        std::fs::read(&cache).unwrap(),
+        std::fs::read(&alternate).unwrap(),
+    ];
+
+    let mut options = opts(Some(cache.clone()));
+    options.cache_writes_enabled = Arc::new(AtomicBool::new(false));
+    options.passive = true;
+    let svc = IndexService::start(FakeFs::new(), options, || {});
+    wait("read-only cache loaded", || ready(&svc));
+    let mut hits = found(&svc, "report");
+    hits.sort();
+    assert_eq!(
+        hits,
+        [r"C:\old\new-report.txt", r"C:\old\old-report.txt"]
+    );
+    drop(svc);
+    assert!(cache.exists() && alternate.exists(), "neither cache was cleaned up");
+
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\fresh",
+        vec![Entry::new("fresh-report.txt", EntryKind::File, 1, None, 0)],
+    );
+    let mut options = opts(Some(cache.clone()));
+    options.cache_writes_enabled = Arc::new(AtomicBool::new(false));
+    options.refresh_after = Duration::ZERO;
+    let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, options, || {});
+    wait("in-memory rebuild finished", || {
+        ready(&svc) && found(&svc, "fresh-report").len() == 1
+    });
+    assert_eq!(std::fs::read(&cache).unwrap(), original[0]);
+    assert_eq!(std::fs::read(&alternate).unwrap(), original[1]);
+    assert!(!walked_path(&cache).exists(), "no full-walk marker was written");
+    drop(svc);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A persistence change reads the cache as a write base but forces a full refresh.
+#[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn force_rebuild_refreshes_a_fresh_cache() {
+    let (_dir, cache, _tmp) = temp_cache("force-rebuild");
+    let root = Path::new(r"C:\");
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        root,
+        vec![Entry::new("before-report.txt", EntryKind::File, 1, None, 0)],
+    );
+    {
+        let svc = IndexService::start(
+            Arc::clone(&fs) as Arc<dyn Fs>,
+            opts(Some(cache.clone())),
+            || {},
+        );
+        wait("initial cache built", || ready(&svc));
+    }
+
+    fs.add_file(root, "after-report.txt", 1);
+    let mut options = opts(Some(cache));
+    options.refresh_after = Duration::from_hours(24);
+    options.force_rebuild = true;
+    let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, options, || {});
+    wait("forced refresh finished", || {
+        ready(&svc) && found(&svc, "after-report").len() == 1
+    });
+    assert_eq!(svc.last_rebuild(), Some(Rebuild::PersistenceChanged));
+    drop(svc);
+}

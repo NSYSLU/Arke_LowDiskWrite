@@ -1019,6 +1019,8 @@ pub(crate) struct Settings {
     pub(crate) search_default: crate::explorer::scope::Scope,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
     pub(crate) global_search: bool,
+    /// Save whole-computer search indexes between runs instead of keeping them in memory only.
+    pub(crate) search_index_on_disk: bool,
     /// Global search skips build and package cache folders (`node_modules`, Rust `target`, ...).
     pub(crate) search_skip_build_dirs: bool,
     /// Remember opened files and visited folders to rank "This PC" results
@@ -1392,6 +1394,7 @@ impl Default for Settings {
             external_preview_switch: String::new(),
             search_default: crate::explorer::scope::Scope::default(),
             global_search: false,
+            search_index_on_disk: true,
             search_network: Vec::new(),
             search_network_auto: true,
             search_network_excluded: Vec::new(),
@@ -2127,6 +2130,11 @@ impl SettingsStore {
             Some(g) => g.0.clone(),
             None => Self::init(None, cx),
         }
+    }
+
+    /// Whether the store is waiting for its settings file, rather than keeping memory-only settings.
+    pub(crate) fn awaiting_load(&self) -> bool {
+        self.path.is_some() && !self.loaded
     }
 
     /// Global settings if they were set up, for callers that can't create them.

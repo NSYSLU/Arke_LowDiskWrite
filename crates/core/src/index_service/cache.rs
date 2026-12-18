@@ -1,21 +1,67 @@
 //! The saved index files: loading the newer usable one, installing an index, and saving to the
 //! file not mapped.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
-use super::{Rebuild, Shared, spawn};
+use super::{Mutex, Rebuild, Shared, spawn};
 use crate::index::{Index, IndexHeader};
 
+/// Locks are shared by service generations using the same cache path, so an older service that
+/// is still finishing a write cannot race a newly started service.
+fn cache_write_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(path).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(path.to_path_buf(), Arc::downgrade(&lock));
+    lock
+}
+
 impl Shared {
+    /// Runs a cache mutation only after taking the per-path lock and rechecking this generation's
+    /// write permission. Disabling writes while a mutation is in progress lets that mutation
+    /// finish, but prevents queued writes from starting afterward.
+    pub(super) fn with_cache_write<R>(&self, write: impl FnOnce(&Path) -> R) -> Option<R> {
+        let cache = self.opts.cache.as_deref()?;
+        let lock = cache_write_lock(cache);
+        let _guard = lock.lock();
+        let cache = self.cache_write_path()?;
+        Some(write(cache))
+    }
+
+    /// Existing cache files remain readable without permission to write them.
+    pub(super) fn cache_read_path(&self) -> Option<&Path> {
+        self.opts
+            .cache
+            .as_deref()
+            .filter(|_| !self.stopped.load(Ordering::Relaxed))
+    }
+
+    /// Whether this service may write or clean up its cache files.
+    pub(super) fn cache_write_path(&self) -> Option<&Path> {
+        self.opts.cache.as_deref().filter(|_| {
+            self.opts.cache_writes_enabled.load(Ordering::Acquire)
+                && !self.stopped.load(Ordering::Relaxed)
+        })
+    }
+
     /// Loads the saved index: picks the newer of `cache` and its alternate (see [`alt_path`]),
-    /// mapped directly rather than copied into memory. The other one is deleted. Only the headers
-    /// are read to choose; only the file used is validated (the older one only if the newer turns
-    /// out damaged), and it is read ahead in the background ([`crate::index::Readahead::run`]).
+    /// mapped directly rather than copied into memory. Only the headers are read to choose; only
+    /// the file used is validated (the older one only if the newer turns out damaged), and it is
+    /// read ahead in the background ([`crate::index::Readahead::run`]). Removes the unused copy
+    /// only while cache writes are enabled.
     pub(super) fn load_cache(&self) {
-        let Some(path) = &self.opts.cache else {
+        let Some(path) = self.cache_read_path() else {
             return;
         };
         let fingerprint = self.rules().fingerprint();
@@ -53,12 +99,18 @@ impl Shared {
             *self.no_index.lock() = missing;
             return;
         };
-        log::info!("loaded index: {} items ({})", index.len(), from.display());
-        for other in [path.clone(), alt_path(path)] {
-            if other != from {
-                let _ = std::fs::remove_file(&other);
-            }
+        if self.cache_read_path().is_none() {
+            drop(index);
+            return;
         }
+        log::info!("loaded index: {} items ({})", index.len(), from.display());
+        let _ = self.with_cache_write(|write_path| {
+            for other in [write_path.to_path_buf(), alt_path(write_path)] {
+                if other != from {
+                    let _ = std::fs::remove_file(&other);
+                }
+            }
+        });
         *self.cache_file.lock() = Some(from);
         *self.last_full_walk.lock() = std::fs::read_to_string(walked_path(path))
             .ok()
@@ -80,14 +132,14 @@ impl Shared {
     pub(super) fn save_and_map(&self, index: Index) -> (Index, Option<PathBuf>) {
         let mut index = index;
         let mut replaced = None;
-        if let Some(path) = &self.opts.cache {
+        let _ = self.with_cache_write(|path| {
             // The currently mapped file can't be overwritten: write the other one and map that
             // instead (the in-memory copy can then be released).
             let current = self.cache_file.lock().clone();
-            let target = if current.as_deref() == Some(path.as_path()) {
+            let target = if current.as_deref() == Some(path) {
                 alt_path(path)
             } else {
-                path.clone()
+                path.to_path_buf()
             };
             match save(&target, &index) {
                 Ok(()) => match Index::open(&target) {
@@ -100,7 +152,7 @@ impl Shared {
                 },
                 Err(err) => log::warn!("failed to save index file {}: {err}", target.display()),
             }
-        }
+        });
         if index.heap_bytes() > 0 {
             // Not saved (or not read back): it stays in memory, so give back the room set aside.
             index.shrink_to_fit();

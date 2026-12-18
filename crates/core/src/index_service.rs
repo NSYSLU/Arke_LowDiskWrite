@@ -208,8 +208,15 @@ pub struct IndexOptions {
     /// [`RootDrive::Parallel`]). A root walked on a hard disk gets one thread of its own instead
     /// of `threads` (#1329).
     pub drives: Vec<RootDrive>,
-    /// Where to save the index; `None` to not save.
+    /// Where to read the existing index and, when permitted, save it; `None` means memory only.
     pub cache: Option<PathBuf>,
+    /// Whether this generation may write or clean up cache files. Turning it off does not prevent
+    /// reads of existing indexes and checkpoints.
+    pub cache_writes_enabled: Arc<AtomicBool>,
+    /// Whether to load the existing index and checkpoint at startup.
+    pub reuse_cache: bool,
+    /// Force a full rebuild after loading the cache when replacing a persistence-policy generation.
+    pub force_rebuild: bool,
     /// Number of threads listing directories in parallel (on drives without a seek penalty).
     pub threads: usize,
     /// Called at the start of every background thread (the app lowers I/O priority there).
@@ -292,6 +299,8 @@ pub enum Rebuild {
     LargeMoveIn(usize),
     /// Asked for ("Rebuild" in settings).
     Requested,
+    /// A persistence-policy change requires a full refresh of the in-memory index.
+    PersistenceChanged,
     /// Started again with a saved index of a location without a journal: catch up on changes
     /// made meanwhile (an incremental rewalk, see [`IndexOptions::incremental`]).
     Resumed,
@@ -313,6 +322,7 @@ impl std::fmt::Display for Rebuild {
             Self::TooManyChanges(n) => write!(f, "{n} changes at once"),
             Self::LargeMoveIn(n) => write!(f, "moved-in folder with over {n} items"),
             Self::Requested => f.write_str("requested"),
+            Self::PersistenceChanged => f.write_str("search persistence changed"),
             Self::Resumed => f.write_str("catching up on changes made while closed"),
             Self::RootReadable => f.write_str("a drive left out before can be listed now"),
         }
@@ -560,8 +570,10 @@ impl IndexService {
                 let Some(shared) = weak.upgrade() else {
                     return;
                 };
-                shared.load_cache();
-                shared.load_checkpoint();
+                if shared.opts.reuse_cache {
+                    shared.load_cache();
+                    shared.load_checkpoint();
+                }
                 if shared.opts.passive {
                     shared.building.store(false, Ordering::Release);
                     (shared.on_change)();
@@ -571,6 +583,7 @@ impl IndexService {
                 let resume = shared.choose_sources();
                 shared.watch_roots(&weak);
                 match resume {
+                    _ if shared.opts.force_rebuild => shared.build(Rebuild::PersistenceChanged),
                     Start::Build(reason) => shared.build(reason),
                     _ if back => shared.build(Rebuild::RootReadable),
                     // Journal available and the saved position still connects: replay changes from

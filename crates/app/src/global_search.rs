@@ -124,6 +124,8 @@ pub(crate) struct NetIndex {
     pub(crate) status: IndexStatus,
     /// Unreachable at last probe (using the cache, not updating)
     pub(crate) offline: bool,
+    /// A forced full rebuild is still due when this location next becomes reachable.
+    refresh_on_wake: bool,
     /// Opened during this session (the NAS is awake); only then is it watched and updated,
     /// otherwise the cache is used
     pub(crate) awake: bool,
@@ -142,6 +144,9 @@ pub(crate) struct GlobalSearch {
     shell: Arc<dyn Shell>,
     roots: Roots,
     cache: Option<PathBuf>,
+    /// Shared by the current services and their startup workers; revoked before restarting
+    /// without disk persistence, even if an old service is still held by a search.
+    cache_writes_enabled: Arc<AtomicBool>,
     enabled: bool,
     service: Option<Arc<IndexService>>,
     pub(crate) status: IndexStatus,
@@ -198,6 +203,9 @@ impl GlobalSearch {
                 shell,
                 roots,
                 cache,
+                cache_writes_enabled: Arc::new(AtomicBool::new(
+                    settings.read(cx).settings.search_index_on_disk,
+                )),
                 enabled: false,
                 service: None,
                 status: IndexStatus::default(),
@@ -255,9 +263,16 @@ impl GlobalSearch {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let settings = &SettingsStore::global(cx).read(cx).settings;
+        let store = SettingsStore::global(cx);
+        let store = store.read(cx);
+        // Don't start a cache writer before the persisted policy is known.
+        if store.awaiting_load() {
+            return;
+        }
+        let settings = &store.settings;
         let want = settings.global_search;
         let skip = settings.search_skip_build_dirs;
+        let on_disk = settings.search_index_on_disk;
         // The history's use is read from other threads too (the integration API's `search`).
         crate::search_history::publish_used(settings.search_history);
         let scope = (
@@ -280,45 +295,52 @@ impl GlobalSearch {
         } else {
             Vec::new()
         };
-        let same_drives = skip == self.skip_build_dirs && scope.0 == self.skipped_drives;
-        if same_drives
-            && scope.1 != self.excluded
-            && let Some(service) = &self.service
-        {
-            // Only the folders left out: the index keeps answering while it is built without
-            // them, and Settings keeps its list of the busiest folders.
-            self.excluded = scope.1;
-            service.set_excluded(self.excluded.clone());
-        } else if !same_drives || scope.1 != self.excluded {
-            // Build-folder skipping or excluded drives changed: start over, the index scope is
-            // different.
-            self.skip_build_dirs = skip;
-            (self.skipped_drives, self.excluded) = scope;
-            self.net.clear();
-            if self.enabled {
-                self.service = None;
-                self.worker = None;
-                self.status = IndexStatus::default();
-                self.start(cx);
+        let persistence_changed = self.cache_writes_enabled.load(Ordering::Relaxed) != on_disk;
+        if persistence_changed {
+            // Don't reuse the flag: a worker from before the switch may still be starting when
+            // persistence is turned back on.
+            self.cache_writes_enabled.store(false, Ordering::Release);
+            self.cache_writes_enabled = Arc::new(AtomicBool::new(on_disk));
+        }
+        let drives_changed = scope.0 != self.skipped_drives;
+        let skip_changed = skip != self.skip_build_dirs;
+        let folders_changed = scope.1 != self.excluded;
+        let mut restart_local = persistence_changed || drives_changed || skip_changed;
+        if folders_changed && !restart_local {
+            if let Some(service) = &self.service {
+                // Keep answering while the new exclusions are applied.
+                service.set_excluded(scope.1.clone());
+            } else {
+                restart_local = true;
             }
         }
-        self.sync_net(&want_net, cx);
-        if want == self.enabled {
-            return;
+        self.skip_build_dirs = skip;
+        (self.skipped_drives, self.excluded) = scope;
+
+        let toggled = want != self.enabled;
+        if toggled || restart_local {
+            self.enabled = want;
+            self.service = None;
+            self.worker = None;
+            self.status = IndexStatus::default();
+            if want {
+                // A restarted generation cannot inherit the previous in-memory overlay. Keep the
+                // saved cache mapped as a write base, but rebuild it for either policy transition.
+                self.start(!persistence_changed, cx);
+            }
         }
-        self.enabled = want;
-        // Off: dropping the service stops the walk and the watcher.
-        self.service = None;
-        self.worker = None;
-        self.status = IndexStatus::default();
-        self.publish_services();
-        if want {
-            self.start(cx);
+        self.sync_net(
+            &want_net,
+            persistence_changed || skip_changed,
+            !persistence_changed,
+            cx,
+        );
+        if toggled || restart_local {
+            cx.notify();
         }
-        cx.notify();
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, reuse_cache: bool, cx: &mut Context<Self>) {
         let fs = Arc::clone(&self.fs);
         let shell = Arc::clone(&self.shell);
         let roots = self.roots.clone();
@@ -327,6 +349,7 @@ impl GlobalSearch {
         let skipped_drives = self.skipped_drives.clone();
         let excluded = self.excluded.clone();
         let cache = self.cache.clone();
+        let cache_writes_enabled = Arc::clone(&self.cache_writes_enabled);
         let (changed_tx, changed_rx) = flume::unbounded::<()>();
         let (service_tx, service_rx) =
             flume::bounded::<(Arc<IndexService>, bool, Option<String>)>(1);
@@ -351,7 +374,7 @@ impl GlobalSearch {
             } else {
                 Vec::new()
             };
-            let options = local_index_options(
+            let mut options = local_index_options(
                 roots,
                 drives,
                 cache,
@@ -362,6 +385,11 @@ impl GlobalSearch {
                 skip_build_dirs,
                 excluded,
             );
+            options.cache_writes_enabled = cache_writes_enabled;
+            // Keep the mapped cache as the write base, but rebuild it for either policy transition
+            // so changes accumulated by the old generation are not lost.
+            options.reuse_cache = true;
+            options.force_rebuild = !reuse_cache;
             let service = IndexService::start(fs, options, move || {
                 let _ = changed_tx.send(());
             });
@@ -394,26 +422,42 @@ impl GlobalSearch {
         }));
     }
 
-    /// Sync network locations with settings: stop removed ones (dropping the service stops
-    /// watching), start new ones.
-    fn sync_net(&mut self, want: &[PathBuf], cx: &mut Context<Self>) {
+    /// Stop removed locations, start new ones, and replace existing services when their build
+    /// rules or cache policy change. Keep track of which locations were already opened.
+    fn sync_net(
+        &mut self,
+        want: &[PathBuf],
+        restart: bool,
+        reuse_cache: bool,
+        cx: &mut Context<Self>,
+    ) {
         let before = self.net.len();
         self.net.retain(|n| want.contains(&n.root));
         let mut changed = before != self.net.len();
         for root in want {
-            if !self.net.iter().any(|n| n.root == *root) {
+            if let Some(net) = self.net.iter_mut().find(|n| n.root == *root) {
+                if !restart {
+                    continue;
+                }
+                net.service = None;
+                net.worker = None;
+                net.status = IndexStatus::default();
+                net.offline = false;
+                net.refresh_on_wake |= !reuse_cache;
+            } else {
                 self.net.push(NetIndex {
                     root: root.clone(),
                     service: None,
                     status: IndexStatus::default(),
                     offline: false,
+                    refresh_on_wake: !reuse_cache,
                     // Fake test drives count as awake from the start.
                     awake: !matches!(self.roots, Roots::LocalDrives),
                     worker: None,
                 });
-                self.start_net(root.clone(), cx);
-                changed = true;
             }
+            self.start_net(root.clone(), reuse_cache, cx);
+            changed = true;
         }
         self.publish_services();
         if changed {
@@ -431,18 +475,24 @@ impl GlobalSearch {
     /// Start indexing a network location. If not opened yet this session (NAS may be asleep), read
     /// only the cache. If opened, probe the server (a few seconds max): reachable means watch and
     /// rewalk when stale (weekly, one connection); otherwise cache only.
-    fn start_net(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    fn start_net(&mut self, root: PathBuf, reuse_cache: bool, cx: &mut Context<Self>) {
         let fs = Arc::clone(&self.fs);
         let real = matches!(self.roots, Roots::LocalDrives);
         let awake = self.net.iter().any(|n| n.root == root && n.awake);
+        let refresh_cache = !reuse_cache
+            || self
+                .net
+                .iter()
+                .any(|n| n.root == root && n.refresh_on_wake);
         let skip_build_dirs = self.skip_build_dirs;
+        let cache_writes_enabled = Arc::clone(&self.cache_writes_enabled);
         let cache_dir = self
             .cache
             .as_ref()
             .and_then(|c| c.parent())
             .map(std::path::Path::to_path_buf);
         let (changed_tx, changed_rx) = flume::unbounded::<()>();
-        let (service_tx, service_rx) = flume::bounded::<(Arc<IndexService>, bool)>(1);
+        let (service_tx, service_rx) = flume::bounded::<(Arc<IndexService>, bool, bool)>(1);
         let key = root.clone();
         crate::explorer::spawn_thread("index-net", move || {
             let online = awake && (!real || reachable(&root));
@@ -469,6 +519,10 @@ impl GlobalSearch {
                 // network more than on its disks.
                 drives: Vec::new(),
                 cache,
+                cache_writes_enabled: Arc::clone(&cache_writes_enabled),
+                // Read the old file to keep it mapped as the base for writes. Offline locations
+                // still show it; an online persistence change forces a full rebuild below.
+                reuse_cache: true,
                 // Each listing waits on the server: several at once, but few enough that the NAS
                 // still answers everyone else.
                 threads: NET_THREADS,
@@ -476,6 +530,7 @@ impl GlobalSearch {
                 // The watcher keeps it current while Arke runs; changes made while it was closed come
                 // in with a daily rewalk, which lists again only folders that may have changed.
                 refresh_after: std::time::Duration::from_hours(24),
+                force_rebuild: refresh_cache && online,
                 journal: None,
                 can_build: can_build(real),
                 skip_build_dirs,
@@ -488,11 +543,11 @@ impl GlobalSearch {
             let service = IndexService::start(fs, options, move || {
                 let _ = changed_tx.send(());
             });
-            let _ = service_tx.send((Arc::new(service), awake && !online));
+            let _ = service_tx.send((Arc::new(service), awake && !online, online));
         });
         let slot = key.clone();
         let worker = cx.spawn(async move |this, cx| {
-            let Ok((service, offline)) = service_rx.recv_async().await else {
+            let Ok((service, offline, online)) = service_rx.recv_async().await else {
                 return;
             };
             let key2 = key.clone();
@@ -500,6 +555,9 @@ impl GlobalSearch {
                 if let Some(net) = this.net.iter_mut().find(|n| n.root == key2) {
                     net.service = Some(service);
                     net.offline = offline;
+                    if online {
+                        net.refresh_on_wake = false;
+                    }
                 }
                 this.refresh_status(cx);
             });
@@ -536,14 +594,17 @@ impl GlobalSearch {
         }
         global.update(cx, |this, cx| {
             for root in sleeping {
-                if let Some(net) = this.net.iter_mut().find(|n| n.root == root) {
+                let reuse_cache = if let Some(net) = this.net.iter_mut().find(|n| n.root == root) {
                     log::info!("global search: {} opened, updating index", root.display());
                     net.awake = true;
                     net.service = None;
                     net.worker = None;
                     net.offline = false;
-                    this.start_net(root, cx);
-                }
+                    !net.refresh_on_wake
+                } else {
+                    continue;
+                };
+                this.start_net(root, reuse_cache, cx);
             }
             this.publish_services();
             cx.notify();
@@ -572,12 +633,16 @@ impl GlobalSearch {
             };
             let _ = this.update(cx, |this, cx| {
                 for root in back {
-                    if let Some(net) = this.net.iter_mut().find(|n| n.root == root) {
-                        net.service = None;
-                        net.worker = None;
-                        net.offline = false;
-                        this.start_net(root, cx);
-                    }
+                    let reuse_cache =
+                        if let Some(net) = this.net.iter_mut().find(|n| n.root == root) {
+                            net.service = None;
+                            net.worker = None;
+                            net.offline = false;
+                            !net.refresh_on_wake
+                        } else {
+                            continue;
+                        };
+                    this.start_net(root, reuse_cache, cx);
                 }
                 this.publish_services();
             });
@@ -710,7 +775,7 @@ impl GlobalSearch {
                     this.worker = None;
                     this.status = IndexStatus::default();
                     this.publish_services();
-                    this.start(cx);
+                    this.start(true, cx);
                 }
                 cx.notify();
             });
@@ -937,6 +1002,9 @@ pub(crate) fn local_index_options(
         roots,
         drives,
         cache,
+        cache_writes_enabled: Arc::new(AtomicBool::new(true)),
+        reuse_cache: true,
+        force_rebuild: false,
         threads,
         thread_init: Arc::new(crate::platform::sys::lower_io_priority),
         // An index under a day old is used as is, no rescan at startup (changes while closed wait
