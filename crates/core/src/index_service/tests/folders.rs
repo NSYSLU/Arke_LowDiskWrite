@@ -144,7 +144,7 @@ fn a_search_below_a_local_drive_takes_the_index() {
 #[test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn folder_sizes_come_from_the_index_only_when_journaled_and_live() {
-    let (_, cache, _tmp) = temp_cache("sizes");
+    let (dir, cache, _tmp) = temp_cache("sizes");
     let me = Path::new(r"C:\Users\me");
     let fs = FakeFs::new();
     fs.insert_dir(
@@ -165,7 +165,10 @@ fn folder_sizes_come_from_the_index_only_when_journaled_and_live() {
     let journal = FakeJournal::new(3);
     let svc = IndexService::start(
         Arc::clone(&fs) as Arc<dyn Fs>,
-        journal_opts(&cache, &journal),
+        IndexOptions {
+            cache_writes_enabled: Arc::new(AtomicBool::new(false)),
+            ..journal_opts(&cache, &journal)
+        },
         || {},
     );
     wait("journal caught up", || ready(&svc) && svc.status().live);
@@ -179,6 +182,7 @@ fn folder_sizes_come_from_the_index_only_when_journaled_and_live() {
     });
     assert_eq!(fs.read_dir_calls(), calls, "answered from the index");
     drop(svc);
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 /// The service lists other people's profile folders without contents, so an index built from

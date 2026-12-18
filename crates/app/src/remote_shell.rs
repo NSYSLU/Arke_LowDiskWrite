@@ -1170,10 +1170,6 @@ pub(crate) fn start(
             }
         }
     }
-    let cache = remotes.cache_dir().to_path_buf();
-    crate::explorer::spawn_thread("remote-cache-prune", move || {
-        prune_cache(&cache, SystemTime::now());
-    });
     let (changed, folders) = flume::unbounded::<PathBuf>();
     if CHANGED.set(changed).is_ok() {
         cx.spawn(async move |cx| {

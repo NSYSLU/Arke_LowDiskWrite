@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, Weak};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::SystemTime;
 
 use super::{Mutex, Rebuild, Shared, spawn};
@@ -15,9 +15,7 @@ use crate::index::{Index, IndexHeader};
 /// is still finishing a write cannot race a newly started service.
 fn cache_write_lock(path: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
-    let mut locks = LOCKS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock();
+    let mut locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new())).lock();
     locks.retain(|_, lock| lock.strong_count() > 0);
     if let Some(lock) = locks.get(path).and_then(Weak::upgrade) {
         return lock;

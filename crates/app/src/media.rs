@@ -1718,7 +1718,6 @@ impl MediaStore {
                 let _ = tx.send(MediaEvent::Shortcut(version.clone(), target));
             })
         };
-        thumb_cache().count_in_background();
         let task = cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv_async().await {
                 if this.update(cx, |this, cx| this.handle(event, cx)).is_err() {

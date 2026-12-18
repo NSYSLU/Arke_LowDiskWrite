@@ -1019,7 +1019,7 @@ pub(crate) struct Settings {
     pub(crate) search_default: crate::explorer::scope::Scope,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
     pub(crate) global_search: bool,
-    /// Save whole-computer search indexes between runs instead of keeping them in memory only.
+    /// Allow automatic disk writes for indexes and caches. Keep the original settings key.
     pub(crate) search_index_on_disk: bool,
     /// Global search skips build and package cache folders (`node_modules`, Rust `target`, ...).
     pub(crate) search_skip_build_dirs: bool,

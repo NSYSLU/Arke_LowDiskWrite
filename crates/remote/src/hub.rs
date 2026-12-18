@@ -804,7 +804,22 @@ impl Remotes {
 
     /// Whole file into memory, through the cache (image previews, archive listings).
     pub fn read(&self, url: &RemoteUrl, max: u64) -> RemoteResult<Vec<u8>> {
-        let local = self.fetch(url, max.min(PREVIEW_MAX))?;
+        let max = max.min(PREVIEW_MAX);
+        if !arke_core::cache_writes_enabled() {
+            let entry = self.stat(url)?;
+            if entry.is_dir_like() {
+                return Err(RemoteError::Server("not a file".into()));
+            }
+            if entry.size > max {
+                return Err(RemoteError::TooLarge);
+            }
+            let bytes = self.read_head(url, max.saturating_add(1))?;
+            if bytes.len() as u64 > max {
+                return Err(RemoteError::TooLarge);
+            }
+            return Ok(bytes);
+        }
+        let local = self.fetch(url, max)?;
         Ok(std::fs::read(local)?)
     }
 

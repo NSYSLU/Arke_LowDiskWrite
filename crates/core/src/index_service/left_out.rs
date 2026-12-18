@@ -129,21 +129,23 @@ impl Shared {
 
     /// Saves which roots the index just saved was built without, for [`Self::recall_left_out`].
     pub(super) fn save_left_out(&self) {
-        let Some(cache) = &self.opts.cache else {
+        if self.cache_write_path().is_none() {
             return;
-        };
-        let path = left_out_path(cache);
+        }
         let names: Vec<String> = self
             .left_out_roots()
             .into_iter()
             .filter_map(|i| self.opts.roots.get(i))
             .map(|root| root.to_string_lossy().into_owned())
             .collect();
-        if names.is_empty() {
-            let _ = std::fs::remove_file(path);
-        } else if let Err(err) = std::fs::write(&path, names.join("\n")) {
-            log::warn!("failed to save {}: {err}", path.display());
-        }
+        let _ = self.with_cache_write(|cache| {
+            let path = left_out_path(cache);
+            if names.is_empty() {
+                let _ = std::fs::remove_file(path);
+            } else if let Err(err) = std::fs::write(&path, names.join("\n")) {
+                log::warn!("failed to save {}: {err}", path.display());
+            }
+        });
     }
 
     /// At startup, with the saved index loaded: looks again at the roots it was built without.

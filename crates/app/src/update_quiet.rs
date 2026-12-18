@@ -293,6 +293,10 @@ pub(crate) fn found(release: Release, cx: &mut App) {
 }
 
 fn start(release: Release, retry: bool, cx: &mut App) {
+    if !arke_core::cache_writes_enabled() {
+        UpdateState::set(cx, UpdateState::Available(release));
+        return;
+    }
     let host = host(cx);
     let stop = Arc::new(AtomicBool::new(false));
     let q = state(cx);

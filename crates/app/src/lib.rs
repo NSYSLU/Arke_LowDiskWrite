@@ -210,6 +210,7 @@ pub(crate) const INDEXD_ARG: &str = "--indexd";
 /// Runs Arke with this process's command line: what `arke.exe` does (its `main` only calls
 /// this). Returns the process's exit code.
 pub fn run() -> std::process::ExitCode {
+    arke_core::set_cache_writes(false);
     text_input::set_edit_labels(edit_label);
     let args = text_args();
     // Started by the system's permission prompt (Linux's `pkexec`), the program is only the
@@ -551,6 +552,7 @@ fn app_main(mut args: Args) {
             },
             cx,
         );
+        follow_settings::follow_cache_writes(&store, cx);
         // Keys, with the shortcuts changed in Settings
         commands::init(&store, cx);
         // Per-folder views, next to the settings file; benchmarks keep them in memory only

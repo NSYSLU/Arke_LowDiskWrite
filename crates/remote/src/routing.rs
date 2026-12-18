@@ -208,6 +208,11 @@ impl Fs for RoutingFs {
         match site_of(path) {
             Site::Disk => self.local.open(path),
             Site::Server(url) => {
+                if !arke_core::cache_writes_enabled() {
+                    return Ok(Box::new(io::Cursor::new(
+                        self.remotes.read(&url, crate::hub::PREVIEW_MAX)?,
+                    )));
+                }
                 let local = self.remotes.fetch(&url, crate::hub::PREVIEW_MAX)?;
                 Ok(Box::new(io::BufReader::new(std::fs::File::open(local)?)))
             }

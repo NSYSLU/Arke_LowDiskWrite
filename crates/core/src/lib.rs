@@ -146,6 +146,19 @@ pub mod site;
 pub mod sort;
 pub mod takeover;
 pub mod thumb_cache;
+
+/// The desktop app suspends automatic cache writes until its settings load.
+static CACHE_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Set whether background workers may change disk caches.
+pub fn set_cache_writes(enabled: bool) {
+    CACHE_WRITES.store(enabled, std::sync::atomic::Ordering::Release);
+}
+
+/// Explicit file operations and settings are independent of this flag.
+pub fn cache_writes_enabled() -> bool {
+    CACHE_WRITES.load(std::sync::atomic::Ordering::Acquire)
+}
 pub mod thumbs;
 pub mod time;
 pub mod timeline;

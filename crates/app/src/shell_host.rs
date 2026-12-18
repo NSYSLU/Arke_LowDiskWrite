@@ -1312,7 +1312,7 @@ fn spawn_host(standby: bool) -> Result<Host, SpawnError> {
     let warm = Arc::new(AtomicBool::new(false));
     let begun = Arc::new(AtomicBool::new(false));
     let ended = Arc::new(AtomicBool::new(false));
-    let warming = if standby {
+    let warming = if standby && arke_core::cache_writes_enabled() {
         learned::to_warm_up_with()
     } else {
         Vec::new()

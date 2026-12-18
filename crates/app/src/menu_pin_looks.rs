@@ -132,6 +132,9 @@ fn save_soon() {
         .spawn(|| {
             std::thread::sleep(SAVE_AFTER);
             SAVING.store(false, Ordering::Release);
+            if !arke_core::cache_writes_enabled() {
+                return;
+            }
             let bytes = encode(&LOOKS.lock());
             let Some(path) = file() else { return };
             if let Some(dir) = path.parent() {

@@ -230,6 +230,8 @@ fn read_only_persistence_uses_existing_cache_without_writing() {
     use crate::index_service::cache::walked_path;
 
     let (dir, cache, _tmp) = temp_cache("read-only");
+    let left = cache.with_extension("left");
+    std::fs::write(&left, b"offline").unwrap();
     let (older, newer) = older_and_newer();
     let alternate = alt_path(&cache);
     save(&cache, &older).unwrap();
@@ -246,12 +248,12 @@ fn read_only_persistence_uses_existing_cache_without_writing() {
     wait("read-only cache loaded", || ready(&svc));
     let mut hits = found(&svc, "report");
     hits.sort();
-    assert_eq!(
-        hits,
-        [r"C:\old\new-report.txt", r"C:\old\old-report.txt"]
-    );
+    assert_eq!(hits, [r"C:\old\new-report.txt", r"C:\old\old-report.txt"]);
     drop(svc);
-    assert!(cache.exists() && alternate.exists(), "neither cache was cleaned up");
+    assert!(
+        cache.exists() && alternate.exists(),
+        "neither cache was cleaned up"
+    );
 
     let fs = FakeFs::new();
     fs.insert_dir(
@@ -265,9 +267,13 @@ fn read_only_persistence_uses_existing_cache_without_writing() {
     wait("in-memory rebuild finished", || {
         ready(&svc) && found(&svc, "fresh-report").len() == 1
     });
+    assert_eq!(std::fs::read(left).unwrap(), b"offline");
     assert_eq!(std::fs::read(&cache).unwrap(), original[0]);
     assert_eq!(std::fs::read(&alternate).unwrap(), original[1]);
-    assert!(!walked_path(&cache).exists(), "no full-walk marker was written");
+    assert!(
+        !walked_path(&cache).exists(),
+        "no full-walk marker was written"
+    );
     drop(svc);
     let _ = std::fs::remove_dir_all(dir);
 }

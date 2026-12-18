@@ -479,11 +479,8 @@ impl GlobalSearch {
         let fs = Arc::clone(&self.fs);
         let real = matches!(self.roots, Roots::LocalDrives);
         let awake = self.net.iter().any(|n| n.root == root && n.awake);
-        let refresh_cache = !reuse_cache
-            || self
-                .net
-                .iter()
-                .any(|n| n.root == root && n.refresh_on_wake);
+        let refresh_cache =
+            !reuse_cache || self.net.iter().any(|n| n.root == root && n.refresh_on_wake);
         let skip_build_dirs = self.skip_build_dirs;
         let cache_writes_enabled = Arc::clone(&self.cache_writes_enabled);
         let cache_dir = self

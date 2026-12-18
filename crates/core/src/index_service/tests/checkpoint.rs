@@ -365,7 +365,9 @@ fn read_only_persistence_loads_but_does_not_write_checkpoints() {
     let mut options = journal_opts(&cache, &journal);
     options.cache_writes_enabled = Arc::new(AtomicBool::new(false));
     let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, options, || {});
-    wait("read-only service resumed", || ready(&svc) && svc.status().live);
+    wait("read-only service resumed", || {
+        ready(&svc) && svc.status().live
+    });
     assert_eq!(found(&svc, "saved-report"), [r"C:\a\saved-report.txt"]);
 
     fs.add_file(root, "memory-only-report.txt", 1);
@@ -374,7 +376,11 @@ fn read_only_persistence_loads_but_does_not_write_checkpoints() {
         found(&svc, "memory-only-report").len() == 1
     });
     svc.save_changes();
-    assert_eq!(svc.checkpoint_writes().0, 0, "no checkpoint written this run");
+    assert_eq!(
+        svc.checkpoint_writes().0,
+        0,
+        "no checkpoint written this run"
+    );
     assert_eq!(std::fs::read(&cache).unwrap(), index_before);
     assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_before);
     drop(svc);

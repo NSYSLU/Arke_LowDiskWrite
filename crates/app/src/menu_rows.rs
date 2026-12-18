@@ -370,6 +370,9 @@ fn save_soon() {
     crate::platform::spawn_thread("menu-rows-save", || {
         std::thread::sleep(SAVE_AFTER);
         SAVING.store(false, Ordering::Release);
+        if !arke_core::cache_writes_enabled() {
+            return;
+        }
         let Some(path) = crate::paths::menu_rows_file() else {
             return;
         };

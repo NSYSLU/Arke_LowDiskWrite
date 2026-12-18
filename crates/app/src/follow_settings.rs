@@ -386,6 +386,33 @@ pub(crate) fn follow_jump_list(store: &gpui::Entity<settings::SettingsStore>, cx
     .detach();
 }
 
+/// Cache workers can run even when global search is off.
+pub(crate) fn follow_cache_writes(store: &gpui::Entity<settings::SettingsStore>, cx: &mut App) {
+    let mut enabled = false;
+    let mut apply = move |store: &settings::SettingsStore| {
+        let allow = store.loaded && store.settings.search_index_on_disk;
+        if enabled == allow {
+            return;
+        }
+        enabled = allow;
+        arke_core::set_cache_writes(allow);
+        if allow {
+            crate::media::thumb_cache().count_in_background();
+            crate::explorer::spawn_thread("remote-cache-prune", || {
+                if arke_core::cache_writes_enabled() {
+                    crate::remote_shell::prune_cache(
+                        &crate::paths::remote_cache_dir(),
+                        std::time::SystemTime::now(),
+                    );
+                }
+            });
+        }
+    };
+    apply(store.read(cx));
+    cx.observe(store, move |store, cx| apply(store.read(cx)))
+        .detach();
+}
+
 /// "Remember folders you visit" (#977) goes for what is learned of the context menus as well: while
 /// it is off, no kind of item that was right-clicked is written down, neither for the menu hosts
 /// (`shell_host/learned.rs`) nor with what its menu had (`menu_rows.rs`).
